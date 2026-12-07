@@ -1,6 +1,6 @@
 from typing import Any, Dict, List, Optional
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class IngredientUnit(BaseModel):
@@ -32,6 +32,14 @@ class IngredientFood(BaseModel):
     updatedAt: Optional[str] = None
 
 
+class RecipeReference(BaseModel):
+    """A recipe linked as an ingredient (a sub-recipe), as Mealie links it."""
+
+    id: Optional[str] = None
+    name: Optional[str] = None
+    slug: Optional[str] = None
+
+
 class RecipeIngredient(BaseModel):
     quantity: Optional[float] = Field(default=None, allow_inf_nan=False)
     unit: Optional[IngredientUnit] = None
@@ -43,6 +51,7 @@ class RecipeIngredient(BaseModel):
     title: Optional[str] = None
     originalText: Optional[str] = None
     referenceId: Optional[str] = None
+    referencedRecipe: Optional[RecipeReference] = None
 
 
 class IngredientReference(BaseModel):
@@ -237,7 +246,19 @@ class RecipeIngredientInput(BaseModel):
         default=None,
         description=(
             "Existing Mealie food object. Mealie requires both the id and the "
-            'name, e.g. {"id": "<uuid>", "name": "rice"}.'
+            'name, e.g. {"id": "<uuid>", "name": "rice"}. Use for a basic '
+            "ingredient; use referenced_recipe instead when the ingredient is "
+            "another recipe."
+        ),
+    )
+    referenced_recipe: Optional[str] = Field(
+        default=None,
+        description=(
+            "Slug or id of an existing recipe used as this ingredient (a "
+            'sub-recipe, e.g. "pizza-dough" in a pizza recipe). Use instead of '
+            "food when the ingredient is prepared from its own recipe; quantity "
+            "and unit say how much of it is used. A recipe cannot reference "
+            "itself, directly or through its sub-recipes."
         ),
     )
     note: Optional[str] = Field(
@@ -247,6 +268,15 @@ class RecipeIngredientInput(BaseModel):
     title: Optional[str] = Field(
         default=None, description="Section heading rendered above this ingredient."
     )
+
+    @model_validator(mode="after")
+    def _food_or_sub_recipe(self) -> "RecipeIngredientInput":
+        if self.referenced_recipe is not None:
+            if not self.referenced_recipe.strip():
+                raise ValueError("referenced_recipe cannot be empty")
+            if self.food is not None:
+                raise ValueError("Set either food or referenced_recipe, not both")
+        return self
 
 
 class RecipeInstructionInput(BaseModel):

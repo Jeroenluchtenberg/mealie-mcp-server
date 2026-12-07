@@ -588,6 +588,21 @@ so they can be resolved and written back with `update_recipe`. To review
 suggested foods before saving, run the lines through `parse_ingredients` first
 and pass the confirmed results as structured ingredients.
 
+A structured ingredient can also be another recipe (a sub-recipe), such as a
+dough or sauce with its own recipe. Set `referenced_recipe` to that recipe's
+slug or id instead of `food`:
+
+```python
+update_recipe(slug="pizza-margherita", ingredients=[
+    {"referenced_recipe": "pizza-dough", "quantity": 1},
+    {"food": {"id": "<uuid>", "name": "mozzarella"}, "quantity": 125, "unit": {"id": "<uuid>", "name": "gram"}},
+])
+```
+
+The referenced recipe must exist, and a recipe cannot reference itself,
+directly or through its sub-recipes. `get_recipe` shows each link as
+`referencedRecipe: {id, name, slug}` on the ingredient.
+
 ### Resolving Unmatched Foods Without Duplicates
 
 `resolve_ingredients` works in two passes. Use it before creating foods, because

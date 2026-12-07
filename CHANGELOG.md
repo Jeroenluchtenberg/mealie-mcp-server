@@ -49,6 +49,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- Sub-recipes: a structured ingredient in `create_recipe` and `update_recipe`
+  can set `referenced_recipe` to the slug or id of an existing recipe instead of
+  `food`. The server looks the recipe up and sends Mealie its
+  `referencedRecipe` link. Unknown recipes and self-references are rejected
+  before anything is written, and Mealie's own message is returned when it
+  rejects a circular link. `get_recipe`, including `concise=True`, shows each
+  linked sub-recipe as `referencedRecipe` with its id, name and slug.
+
 - `get_cookbooks` lists the caller's household cookbooks ordered by position,
   concise by default. `get_cookbook_recipes` lists a cookbook's recipes by slug
   or id in the same shape as `get_recipes`, with search and pagination. Unknown

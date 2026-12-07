@@ -153,6 +153,9 @@ class FakeFetcher(MealieFetcher):
         # Optional recipe summaries; when set, /api/recipes honours `id IN`
         # and favoritedBy.id queryFilters, search, and the households filter.
         self.recipe_catalogue = None
+        # Other recipes readable by slug or id, e.g. sub-recipes to link;
+        # any other GET /api/recipes/<slug> returns self.recipe.
+        self.other_recipes = []
 
     def fail_on(self, url_contains, status_code=422, message="Mealie rejected it"):
         """Make any request whose url contains this fragment raise."""
@@ -215,7 +218,11 @@ class FakeFetcher(MealieFetcher):
                 self.recipe = {**self.recipe, "name": name, "slug": self.created_slug}
             return self.created_slug
         if method == "GET" and url.startswith("/api/recipes/") and url.count("/") == 3:
-            return deepcopy(self.recipe)
+            match = next(
+                (r for r in self.other_recipes if resource_id in (r["slug"], r["id"])),
+                self.recipe,
+            )
+            return deepcopy(match)
         if (
             method in ("POST", "PUT")
             and url.startswith("/api/recipes/")

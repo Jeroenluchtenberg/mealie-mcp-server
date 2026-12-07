@@ -10,6 +10,7 @@ from mcp.server.fastmcp import FastMCP
 from mcp.server.fastmcp.exceptions import ToolError
 
 from mealie import MealieFetcher
+from mealie.client import MealieApiError
 from models.recipe import (
     OrganizerRef,
     Recipe,
@@ -106,7 +107,9 @@ def _build_ingredient(
     if isinstance(ingredient, str):
         return RecipeIngredient(note=ingredient)
     if isinstance(ingredient, RecipeIngredientInput):
-        ingredient = ingredient.model_dump(exclude_none=True)
+        ingredient = ingredient.model_dump(
+            exclude_none=True, exclude={"referenced_recipe"}
+        )
     return RecipeIngredient(**ingredient)
 
 
@@ -234,12 +237,66 @@ def _recipe_changes(
     return changes
 
 
+def _resolve_sub_recipe(mealie: MealieFetcher, slug_or_id: str) -> Dict[str, Any]:
+    """Look up a sub-recipe by slug or id and return the {id, name, slug} link.
+
+    Mealie links sub-recipes by id, and on create it does not check that the
+    id exists, so every reference is confirmed here before anything is written.
+    """
+    try:
+        recipe = mealie.get_recipe(slug_or_id)
+    except MealieApiError as error:
+        if error.status_code == 404:
+            raise ValueError(
+                f"Referenced recipe '{slug_or_id}' was not found; look it up with "
+                "get_recipes"
+            ) from None
+        raise
+    if not isinstance(recipe, dict) or not recipe.get("id"):
+        raise ValueError("Mealie returned an unexpected recipe for a sub-recipe")
+    return {"id": recipe["id"], "name": recipe.get("name"), "slug": recipe.get("slug")}
+
+
+def _link_sub_recipes(
+    mealie: MealieFetcher,
+    ingredients: Optional[List[Union[str, RecipeIngredientInput]]],
+    changes: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """Set referencedRecipe on serialized ingredients that name a sub-recipe.
+
+    Serialized ingredients line up one-to-one with the caller's list. Returns
+    the resolved links so the caller can reject a self-reference.
+    """
+    resolved: Dict[str, Dict[str, Any]] = {}
+    links = []
+    for index, ingredient in enumerate(ingredients or []):
+        if not isinstance(ingredient, RecipeIngredientInput):
+            continue
+        if ingredient.referenced_recipe is None:
+            continue
+        key = ingredient.referenced_recipe.strip()
+        if key not in resolved:
+            resolved[key] = _resolve_sub_recipe(mealie, key)
+        changes["recipeIngredient"][index]["referencedRecipe"] = dict(resolved[key])
+        links.append(resolved[key])
+    return links
+
+
+def _reject_self_reference(
+    recipe: Dict[str, Any], links: List[Dict[str, Any]]
+) -> None:
+    recipe_id = str(recipe.get("id") or "").lower()
+    if recipe_id and any(str(link["id"]).lower() == recipe_id for link in links):
+        raise ValueError("A recipe cannot use itself as a sub-recipe")
+
+
 def _parsed_recipe_changes(
     mealie: MealieFetcher, **arguments: Any
-) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
-    """Validate all content first, then resolve ingredient strings.
+) -> tuple[Dict[str, Any], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Validate all content first, then resolve ingredient strings and sub-recipes.
 
     Invalid input fails before the parse request, so it never reaches Mealie.
+    Also returns the resolved sub-recipe links.
     """
     changes = _recipe_changes(**arguments)
     ingredients, unmatched = _parse_string_ingredients(
@@ -247,7 +304,32 @@ def _parsed_recipe_changes(
     )
     if ingredients is not arguments.get("ingredients"):
         changes = _recipe_changes(**{**arguments, "ingredients": ingredients})
-    return changes, unmatched
+    links = _link_sub_recipes(mealie, arguments.get("ingredients"), changes)
+    return changes, unmatched, links
+
+
+def _rejection_message(error: MealieApiError) -> Optional[str]:
+    """Return the message Mealie gave for a rejected request, if it has one."""
+    try:
+        body = json.loads(error.response_text or "")
+    except ValueError:
+        return None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        detail = detail.get("message")
+    return detail if isinstance(detail, str) and detail else None
+
+
+@contextmanager
+def _mealie_rejections():
+    """Surface Mealie's own reason for a 400, such as a circular sub-recipe link."""
+    try:
+        yield
+    except MealieApiError as error:
+        message = _rejection_message(error) if error.status_code == 400 else None
+        if message is None:
+            raise
+        raise ValueError(f"Mealie rejected the recipe: {message}") from None
 
 
 def _compose_recipe(
@@ -492,6 +574,31 @@ def _concise_recipe(
         household = households.get(str(household_id).lower()) or {}
         summary["household"] = household.get("slug") or household_id
     return summary
+
+
+def _with_sub_recipe_links(recipe: Dict[str, Any]) -> Dict[str, Any]:
+    """Reduce each linked sub-recipe to its id, name, and slug.
+
+    Mealie embeds the whole referenced recipe in the ingredient; the link is
+    all a reader needs, and get_recipe on its slug returns the rest.
+    """
+    ingredients = recipe.get("recipeIngredient")
+    if not isinstance(ingredients, list):
+        return recipe
+    slimmed = []
+    for ingredient in ingredients:
+        linked = (
+            ingredient.get("referencedRecipe") if isinstance(ingredient, dict) else None
+        )
+        if isinstance(linked, dict):
+            ingredient = {
+                **ingredient,
+                "referencedRecipe": {
+                    key: linked.get(key) for key in ("id", "name", "slug")
+                },
+            }
+        slimmed.append(ingredient)
+    return {**recipe, "recipeIngredient": slimmed}
 
 
 def _full_recipe(item: Dict[str, Any], ratings: Dict[str, Any]) -> Dict[str, Any]:
@@ -818,13 +925,15 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         Returns:
             Dict[str, Any]: Full recipe details by default, or a concise summary.
                 Both include rating (the recipe-level rating, null when unrated)
-                and userRating (the caller's own rating, or null).
+                and userRating (the caller's own rating, or null). An ingredient
+                that is a sub-recipe carries referencedRecipe ({id, name, slug})
+                next to its quantity and unit; fetch that slug for its contents.
         """
         with tool_error_boundary("Error fetching recipe"):
             recipe_json = mealie.get_recipe(slug)
             user_rating = _user_rating(recipe_json, user_ratings(mealie))
             if not concise:
-                return {**recipe_json, "userRating": user_rating}
+                return {**_with_sub_recipe_links(recipe_json), "userRating": user_rating}
             recipe = Recipe.model_validate(recipe_json)
             summary = recipe.model_dump(
                 include={
@@ -927,6 +1036,12 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
           and pass the confirmed results here as structured ingredients.
         - An ingredient object can set quantity, note, title, an existing
           Mealie unit/food (by id and name), and a referenceId for step links.
+        - To use another recipe as an ingredient (a sub-recipe, such as a
+          dough or sauce that has its own recipe), set referenced_recipe to
+          that recipe's slug or id instead of food; quantity and unit say how
+          much of it is used. Use food for basic ingredients. The referenced
+          recipe must already exist; an unknown slug or id is rejected before
+          anything is created.
         - An instruction string is the step text; an instruction object can
           also carry a summary (heading shown in place of "Step N"), a title
           (section banner above the step), and ingredientReferences for
@@ -971,7 +1086,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 _require_text(image_url, "Image URL")
             if not ingredients and not instructions:
                 raise ValueError("Provide at least one ingredient or instruction")
-            changes, unmatched = _parsed_recipe_changes(
+            changes, unmatched, _ = _parsed_recipe_changes(
                 mealie,
                 description=description,
                 org_url=org_url,
@@ -1042,7 +1157,10 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 not reliably preserve toggles left out of a settings PATCH.
             ingredients: Ingredient strings and/or structured objects, as in
                 create_recipe (strings are parsed the same way). Replaces the
-                ingredient list when provided.
+                ingredient list when provided, so pass every ingredient to keep.
+                Set referenced_recipe (slug or id) instead of food to use
+                another existing recipe as a sub-recipe; it cannot be this
+                recipe, and Mealie rejects circular links (A uses B uses A).
             instructions: Step strings and/or structured objects, as in
                 create_recipe. Replaces the instruction list when provided.
 
@@ -1052,7 +1170,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             strings did not match an existing food or unit.
         """
         with tool_error_boundary("Error updating recipe"):
-            recipe_data, unmatched = _parsed_recipe_changes(
+            recipe_data, unmatched, links = _parsed_recipe_changes(
                 mealie,
                 name=name,
                 description=description,
@@ -1074,10 +1192,12 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 raise ValueError("At least one field must be provided to update")
             if ingredients is not None or instructions is not None:
                 current = mealie.get_recipe(slug)
-                return _with_unmatched(
-                    mealie.update_recipe(slug, _compose_recipe(current, recipe_data)),
-                    unmatched,
-                )
+                _reject_self_reference(current, links)
+                with _mealie_rejections():
+                    updated = mealie.update_recipe(
+                        slug, _compose_recipe(current, recipe_data)
+                    )
+                return _with_unmatched(updated, unmatched)
             if settings is not None:
                 # Mealie drops some toggles omitted from a settings PATCH, so
                 # send the complete object built from the recipe's current one

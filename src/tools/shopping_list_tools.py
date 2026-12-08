@@ -6,6 +6,10 @@ from mealie import MealieFetcher
 from models.shopping_list import ShoppingListItemCreate, ShoppingListItemUpdate
 from tools.errors import tool_error_boundary
 from tools.pagination import page_result
+from tools.slim import compact_shopping_list, slim
+
+def _shopping_list(shopping_list: Dict[str, Any], verbose: bool) -> Dict[str, Any]:
+    return shopping_list if verbose else compact_shopping_list(shopping_list)
 
 
 def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
@@ -17,58 +21,92 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
     def get_shopping_lists(
         page: Optional[int] = None,
         per_page: Optional[int] = None,
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Get all shopping lists for the current household with pagination.
 
         Args:
             page: Page number to retrieve
             per_page: Number of items per page
+            verbose: Return Mealie's full list summaries, including label
+                settings and recipe records, instead of the compact shape.
 
         Returns:
-            Dict[str, Any]: Shopping lists under items, with page, perPage, total, and totalPages
+            Dict[str, Any]: Shopping lists under items, with page, perPage,
+                total, and totalPages. Each list is compact by default:
+                {id, name, recipes}, where recipes lists {id, name, quantity}
+                per added recipe. Use get_shopping_list for a list's items.
         """
         with tool_error_boundary("Error fetching shopping lists"):
-            return page_result(mealie.get_shopping_lists(page=page, per_page=per_page))
+            result = page_result(mealie.get_shopping_lists(page=page, per_page=per_page))
+            if not verbose:
+                result["items"] = [
+                    compact_shopping_list(item)
+                    for item in result["items"]
+                    if isinstance(item, dict)
+                ]
+            return result
 
     @mcp.tool()
-    def create_shopping_list(name: str) -> Dict[str, Any]:
+    def create_shopping_list(name: str, verbose: bool = False) -> Dict[str, Any]:
         """Create a new shopping list.
 
         Args:
             name: Name of the shopping list
+            verbose: Return Mealie's full list object instead of the compact
+                shape.
 
         Returns:
-            Dict[str, Any]: The created shopping list details
+            Dict[str, Any]: The created list, compact by default:
+                {id, name, recipes, item_count, items}: recipes
+                lists {id, name, quantity} per added recipe, and each item is
+                {id, display, checked}.
         """
         with tool_error_boundary("Error creating shopping list"):
-            return mealie.create_shopping_list(name)
+            return _shopping_list(mealie.create_shopping_list(name), verbose)
 
     @mcp.tool()
-    def get_shopping_list(list_id: str) -> Dict[str, Any]:
+    def get_shopping_list(list_id: str, verbose: bool = False) -> Dict[str, Any]:
         """Get a specific shopping list by ID.
 
         Args:
             list_id: The UUID of the shopping list
+            verbose: Return Mealie's full list object (label settings, recipe
+                records, full item records with unit, food, and label) instead
+                of the compact shape.
 
         Returns:
-            Dict[str, Any]: The shopping list details including all items
+            Dict[str, Any]: The list, compact by default:
+                {id, name, recipes, item_count, items}: recipes
+                lists {id, name, quantity} per added recipe, and each item is
+                {id, display, checked}. Use an item id with update_shopping_list_item to
+                check it off.
         """
         with tool_error_boundary("Error fetching shopping list"):
-            return mealie.get_shopping_list(list_id)
+            return _shopping_list(mealie.get_shopping_list(list_id), verbose)
 
     @mcp.tool()
-    def update_shopping_list(list_id: str, name: str) -> Dict[str, Any]:
+    def update_shopping_list(
+        list_id: str, name: str, verbose: bool = False
+    ) -> Dict[str, Any]:
         """Update a shopping list's properties (e.g. rename it).
 
         Args:
             list_id: The UUID of the shopping list to update.
             name: The new name for the shopping list.
+            verbose: Return Mealie's full list object instead of the compact
+                shape.
 
         Returns:
-            Dict[str, Any]: The updated shopping list details.
+            Dict[str, Any]: The updated list, compact by default:
+                {id, name, recipes, item_count, items}: recipes
+                lists {id, name, quantity} per added recipe, and each item is
+                {id, display, checked}.
         """
         with tool_error_boundary("Error updating shopping list"):
-            return mealie.update_shopping_list(list_id, {"name": name})
+            return _shopping_list(
+                mealie.update_shopping_list(list_id, {"name": name}), verbose
+            )
 
     @mcp.tool()
     def delete_shopping_list(list_id: str) -> Dict[str, Any]:
@@ -88,6 +126,7 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         list_id: str,
         recipe_id: str,
         recipe_increment_quantity: Optional[float] = None,
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Add a recipe's ingredients to a shopping list.
 
@@ -95,31 +134,47 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             list_id: The UUID of the shopping list
             recipe_id: The UUID of the recipe to add
             recipe_increment_quantity: Multiplier for recipe quantities (e.g., 2.0 for double)
+            verbose: Return Mealie's full list object instead of the compact
+                shape.
 
         Returns:
-            Dict[str, Any]: The updated shopping list
+            Dict[str, Any]: The updated list, compact by default:
+                {id, name, recipes, item_count, items}: recipes
+                lists {id, name, quantity} per added recipe, and each item is
+                {id, display, checked}.
         """
         with tool_error_boundary("Error adding recipe to shopping list"):
-            return mealie.add_recipe_to_shopping_list(
-                list_id, recipe_id, recipe_increment_quantity
+            return _shopping_list(
+                mealie.add_recipe_to_shopping_list(
+                    list_id, recipe_id, recipe_increment_quantity
+                ),
+                verbose,
             )
 
     @mcp.tool()
     def remove_recipe_from_shopping_list(
         list_id: str,
         recipe_id: str,
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Remove a recipe's ingredients from a shopping list.
 
         Args:
             list_id: The UUID of the shopping list
             recipe_id: The UUID of the recipe to remove
+            verbose: Return Mealie's full list object instead of the compact
+                shape.
 
         Returns:
-            Dict[str, Any]: The updated shopping list
+            Dict[str, Any]: The updated list, compact by default:
+                {id, name, recipes, item_count, items}: recipes
+                lists {id, name, quantity} per added recipe, and each item is
+                {id, display, checked}.
         """
         with tool_error_boundary("Error removing recipe from shopping list"):
-            return mealie.remove_recipe_from_shopping_list(list_id, recipe_id)
+            return _shopping_list(
+                mealie.remove_recipe_from_shopping_list(list_id, recipe_id), verbose
+            )
 
     # Shopping List Item Operations
 
@@ -137,12 +192,16 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             search: Search term to filter items
 
         Returns:
-            Dict[str, Any]: Shopping list items under items, with page, perPage, total, and totalPages
+            Dict[str, Any]: Shopping list items under items, with page, perPage, total, and totalPages.
+                Bookkeeping fields (createdAt, updatedAt, groupId, label colours,
+                empty extras) are left out and nested labels reduced to their name.
         """
         with tool_error_boundary("Error fetching shopping list items"):
-            return page_result(
-                mealie.get_shopping_list_items(
-                    page=page, per_page=per_page, search=search
+            return slim(
+                page_result(
+                    mealie.get_shopping_list_items(
+                        page=page, per_page=per_page, search=search
+                    )
                 )
             )
 
@@ -154,10 +213,11 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             item_id: The UUID of the shopping list item
 
         Returns:
-            Dict[str, Any]: The shopping list item details
+            Dict[str, Any]: The shopping list item details, without bookkeeping
+                fields and with its label reduced to its name
         """
         with tool_error_boundary("Error fetching shopping list item"):
-            return mealie.get_shopping_list_item(item_id)
+            return slim(mealie.get_shopping_list_item(item_id))
 
     @mcp.tool()
     def create_shopping_list_item(
@@ -182,8 +242,10 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: The created shopping list item
         """
         with tool_error_boundary("Error creating shopping list item"):
-            return mealie.create_shopping_list_item(
-                shopping_list_id, note, quantity, unit_id, food_id, label_id
+            return slim(
+                mealie.create_shopping_list_item(
+                    shopping_list_id, note, quantity, unit_id, food_id, label_id
+                )
             )
 
     @mcp.tool()
@@ -207,7 +269,7 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: Results of the bulk creation operation
         """
         with tool_error_boundary("Error creating bulk shopping list items"):
-            return mealie.create_shopping_list_items_bulk(items)
+            return slim(mealie.create_shopping_list_items_bulk(items))
 
     @mcp.tool()
     def update_shopping_list_item(
@@ -239,7 +301,7 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             if not item_data:
                 raise ValueError("At least one field must be provided to update")
 
-            return mealie.update_shopping_list_item(item_id, item_data)
+            return slim(mealie.update_shopping_list_item(item_id, item_data))
 
     @mcp.tool()
     def delete_shopping_list_item(item_id: str) -> Dict[str, Any]:
@@ -274,7 +336,7 @@ def register_shopping_list_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: Results of the bulk update operation
         """
         with tool_error_boundary("Error updating bulk shopping list items"):
-            return mealie.update_shopping_list_items_bulk(items)
+            return slim(mealie.update_shopping_list_items_bulk(items))
 
     @mcp.tool()
     def delete_shopping_list_items_bulk(

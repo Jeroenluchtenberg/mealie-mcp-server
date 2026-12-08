@@ -210,6 +210,13 @@ async def test_get_recipe_shows_sub_recipe_links(invoke, fetcher, concise):
     result = await invoke("get_recipe", slug="test-recipe", concise=concise)
 
     plain, linked = result["recipeIngredient"]
+    if concise:
+        assert plain == {"qty": 2, "food": "flour", "food_id": FLOUR["id"]}
+        assert linked == {
+            "qty": 1,
+            "referenced_recipe": {"name": "Pizza Dough", "slug": "pizza-dough"},
+        }
+        return
     assert linked["quantity"] == 1
     assert linked["referencedRecipe"] == DOUGH_LINK
     assert "referencedRecipe" not in plain

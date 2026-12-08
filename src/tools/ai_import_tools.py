@@ -7,6 +7,7 @@ from mcp.types import ToolAnnotations
 from mealie import MealieFetcher
 from tools.errors import tool_error_boundary
 from tools.recipe_tools import _created_recipe_stage
+from tools.strict import forbid_unknown_arguments
 
 
 def register_ai_import_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
@@ -47,3 +48,6 @@ def register_ai_import_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             )
             with _created_recipe_stage(slug, "fetch"):
                 return mealie.get_recipe(slug)
+
+    # Registered after the other tools at runtime, so make it strict too.
+    forbid_unknown_arguments(mcp)

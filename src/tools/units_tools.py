@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from mealie import MealieFetcher
 from tools.errors import tool_error_boundary
 from tools.pagination import page_result
+from tools.slim import slim
 
 
 def register_units_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
@@ -28,9 +29,11 @@ def register_units_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
 
         Returns:
             Dict[str, Any]: Units under items, with page, perPage, total, and totalPages.
+                Bookkeeping fields (createdAt, updatedAt, groupId, empty extras
+                and description) are left out and labels reduced to their name.
         """
         with tool_error_boundary("Error fetching units"):
-            return page_result(mealie.get_units(search=search, page=page, per_page=per_page))
+            return slim(page_result(mealie.get_units(search=search, page=page, per_page=per_page)))
 
     @mcp.tool()
     def create_unit(
@@ -51,11 +54,13 @@ def register_units_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: The created unit.
         """
         with tool_error_boundary("Error creating unit"):
-            return mealie.create_unit(
-                name,
-                abbreviation=abbreviation,
-                plural_name=plural_name,
-                description=description,
+            return slim(
+                mealie.create_unit(
+                    name,
+                    abbreviation=abbreviation,
+                    plural_name=plural_name,
+                    description=description,
+                )
             )
 
     @mcp.tool()
@@ -69,7 +74,7 @@ def register_units_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: The unit details.
         """
         with tool_error_boundary("Error fetching unit"):
-            return mealie.get_unit(unit_id)
+            return slim(mealie.get_unit(unit_id))
 
     @mcp.tool()
     def update_unit(
@@ -105,7 +110,7 @@ def register_units_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             if not unit_data:
                 raise ValueError("At least one field must be provided to update")
 
-            return mealie.update_unit(unit_id, unit_data)
+            return slim(mealie.update_unit(unit_id, unit_data))
 
     @mcp.tool()
     def delete_unit(unit_id: str) -> Dict[str, Any]:

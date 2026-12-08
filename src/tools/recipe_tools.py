@@ -24,6 +24,7 @@ from models.recipe import (
 from tools.errors import tool_error_boundary
 from tools.pagination import page_result, paginate
 from tools.parser_tools import normalize_ingredient_line
+from tools.slim import concise_ingredient, slim
 
 
 def _known_ref(value: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
@@ -601,6 +602,36 @@ def _with_sub_recipe_links(recipe: Dict[str, Any]) -> Dict[str, Any]:
     return {**recipe, "recipeIngredient": slimmed}
 
 
+def _concise_recipe_detail(recipe_json: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields needed to plan a meal, with flattened ingredient lines."""
+    recipe = Recipe.model_validate(recipe_json)
+    summary = recipe.model_dump(
+        include={
+            "id",
+            "name",
+            "slug",
+            "recipeServings",
+            "recipeYieldQuantity",
+            "recipeYield",
+            "totalTime",
+            "orgURL",
+            "lastMade",
+        },
+        exclude_none=True,
+    )
+    for key in ("tags", "tools"):
+        names = [org.name for org in getattr(recipe, key) or []]
+        if names:
+            summary[key] = names
+    summary["recipeIngredient"] = [
+        concise_ingredient(ingredient)
+        for ingredient in recipe_json.get("recipeIngredient") or []
+        if isinstance(ingredient, dict)
+    ]
+    summary["rating"] = _rating(recipe.rating)
+    return summary
+
+
 def _full_recipe(item: Dict[str, Any], ratings: Dict[str, Any]) -> Dict[str, Any]:
     """Keep a full summary, minus the always-zero nested recipeCount.
 
@@ -618,7 +649,7 @@ def _full_recipe(item: Dict[str, Any], ratings: Dict[str, Any]) -> Dict[str, Any
             ]
     recipe["rating"] = _rating(recipe.get("rating"))
     recipe["userRating"] = _user_rating(recipe, ratings)
-    return recipe
+    return slim(recipe)
 
 
 def recipe_items(
@@ -640,6 +671,46 @@ def recipe_items(
     if households is None:
         households = _households_by_id(mealie)
     return [_concise_recipe(item, households, ratings) for item in items]
+
+
+def _recipe_foods(recipe: Dict[str, Any]) -> Dict[str, List[str]]:
+    """Unique food names of a recipe's ingredients, in recipe order.
+
+    Linked sub-recipes are listed by slug under sub_recipes when present.
+    """
+    foods: List[str] = []
+    sub_recipes: List[str] = []
+    for ingredient in recipe.get("recipeIngredient") or []:
+        if not isinstance(ingredient, dict):
+            continue
+        food = ingredient.get("food")
+        name = food.get("name") if isinstance(food, dict) else None
+        if name and name not in foods:
+            foods.append(name)
+        linked = ingredient.get("referencedRecipe")
+        slug = linked.get("slug") if isinstance(linked, dict) else None
+        if slug and slug not in sub_recipes:
+            sub_recipes.append(slug)
+    result = {"foods": foods}
+    if sub_recipes:
+        result["sub_recipes"] = sub_recipes
+    return result
+
+
+def _add_recipe_foods(
+    mealie: MealieFetcher,
+    sources: List[Dict[str, Any]],
+    items: List[Dict[str, Any]],
+) -> None:
+    """Add each recipe's food names to its shaped item.
+
+    Mealie's recipe list carries no ingredients, so every recipe on the page
+    is read once.
+    """
+    for source, item in zip(sources, items):
+        slug = source.get("slug") or source.get("id")
+        if slug:
+            item.update(_recipe_foods(mealie.get_recipe(str(slug))))
 
 
 def recipe_page_result(
@@ -736,6 +807,7 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         concise: bool = True,
         order_by: Optional[str] = None,
         order_direction: Optional[str] = None,
+        include_foods: bool = False,
     ) -> Dict[str, Any]:
         """Provides a paginated list of recipes with optional filtering and sorting.
 
@@ -776,6 +848,11 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 never-made recipes sort last.
             order_direction: asc or desc. Defaults to asc for name and desc
                 for rating, date_added, and last_made.
+            include_foods: Add foods (the unique food names of the recipe's
+                ingredients) to every item, plus sub_recipes (slugs) when the
+                recipe links any, so one call is enough to plan meals around
+                ingredients. Reads every recipe on the page, so keep per_page
+                modest.
 
         Returns:
             Dict[str, Any]: page, perPage, total, totalPages, and items. Each
@@ -803,7 +880,12 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 require_all_categories=require_all_categories,
                 households=household_ids,
             )
-            return recipe_page_result(mealie, result, concise, known_households)
+            if not include_foods:
+                return recipe_page_result(mealie, result, concise, known_households)
+            sources = _page_items(result)
+            items = recipe_items(mealie, sources, concise, known_households)
+            _add_recipe_foods(mealie, sources, items)
+            return page_result(result, items)
 
     @mcp.tool()
     def get_favorite_recipes(
@@ -914,46 +996,41 @@ def register_recipe_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
 
     @mcp.tool()
     def get_recipe(slug: str, concise: bool = False) -> Dict[str, Any]:
-        """Retrieve a recipe, optionally returning only a concise summary.
+        """Retrieve a recipe; pass concise=true when planning meals.
 
         Args:
             slug: The unique text identifier for the recipe, typically found in recipe URLs
                 or from get_recipes results.
-            concise: Return essential fields for meal planning instead of full
-                ingredients, instructions, nutrition, notes, and metadata.
+            concise: Return a compact summary for meal planning: id, name,
+                slug, servings and yield, totalTime, orgURL, tag and tool
+                names, lastMade, rating, userRating, and flattened
+                ingredients. Each recipeIngredient line is
+                {qty, unit, food, food_id, note} with empty values left out
+                (about 60 characters instead of over 1,000); a sub-recipe line
+                has referenced_recipe ({name, slug}) instead of food, and a
+                section heading has title. Leave False for the full recipe
+                with instructions, nutrition, notes, and settings.
 
         Returns:
-            Dict[str, Any]: Full recipe details by default, or a concise summary.
-                Both include rating (the recipe-level rating, null when unrated)
-                and userRating (the caller's own rating, or null). An ingredient
-                that is a sub-recipe carries referencedRecipe ({id, name, slug})
-                next to its quantity and unit; fetch that slug for its contents.
+            Dict[str, Any]: The full recipe by default, without bookkeeping
+                fields (createdAt, updatedAt, groupId, label colours, empty
+                extras/description/aliases) and with nested labels reduced to
+                their name; or the concise summary. Both include rating (the
+                recipe-level rating, null when unrated) and userRating (the
+                caller's own rating, or null). In the full recipe a sub-recipe
+                ingredient carries referencedRecipe ({id, name, slug}) next to
+                its quantity and unit; fetch that slug for its contents.
         """
         with tool_error_boundary("Error fetching recipe"):
             recipe_json = mealie.get_recipe(slug)
             user_rating = _user_rating(recipe_json, user_ratings(mealie))
             if not concise:
-                return {**_with_sub_recipe_links(recipe_json), "userRating": user_rating}
-            recipe = Recipe.model_validate(recipe_json)
-            summary = recipe.model_dump(
-                include={
-                    "name",
-                    "slug",
-                    "recipeServings",
-                    "recipeYieldQuantity",
-                    "recipeYield",
-                    "totalTime",
-                    "orgURL",
-                    "tags",
-                    "tools",
-                    "recipeIngredient",
-                    "lastMade",
-                },
-                exclude_none=True,
-            )
+                return {
+                    **slim(_with_sub_recipe_links(recipe_json)),
+                    "userRating": user_rating,
+                }
             return {
-                **summary,
-                "rating": _rating(recipe.rating),
+                **_concise_recipe_detail(recipe_json),
                 "userRating": user_rating,
             }
 

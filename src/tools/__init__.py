@@ -7,6 +7,7 @@ from .parser_tools import register_parser_tools
 from .recipe_tools import register_recipe_tools
 from .resolve_tools import register_resolve_tools
 from .shopping_list_tools import register_shopping_list_tools
+from .strict import forbid_unknown_arguments
 from .tags_tools import register_tags_tools
 from .tools_tools import register_tools_tools
 from .units_tools import register_units_tools
@@ -29,11 +30,13 @@ def register_all_tools(mcp, mealie, *, enable_ai_import: bool = False):
     register_user_tools(mcp, mealie)
     if enable_ai_import:
         register_ai_import_tools(mcp, mealie)
+    forbid_unknown_arguments(mcp)
 
 
 __all__ = [
     "register_ai_import_tools",
     "register_all_tools",
+    "forbid_unknown_arguments",
     "register_recipe_tools",
     "register_cookbook_tools",
     "register_categories_tools",

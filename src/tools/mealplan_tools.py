@@ -10,6 +10,7 @@ from mealie.client import MealieApiError
 from models.mealplan import MealPlanEntry
 from tools.errors import tool_error_boundary
 from tools.pagination import page_result
+from tools.slim import compact_mealplan_entries, compact_mealplan_entry
 
 
 def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
@@ -21,6 +22,7 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         end_date: Optional[str] = None,
         page: Optional[int] = None,
         per_page: Optional[int] = None,
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Get all meal plans for the current household with pagination.
 
@@ -29,12 +31,16 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             end_date: End date for filtering meal plans (ISO format YYYY-MM-DD)
             page: Page number to retrieve
             per_page: Number of items per page
+            verbose: Return Mealie's full entries, each with the whole linked
+                recipe object, instead of the compact shape.
 
         Returns:
-            Dict[str, Any]: Meal plan entries under items, with page, perPage, total, and totalPages
+            Dict[str, Any]: Meal plan entries under items, with page, perPage,
+                total, and totalPages. Each entry is compact by default:
+                {id, date, entry_type, recipe_id, name, slug}, plus text when the entry has a note; name is the recipe name, or the title of an entry without a recipe.
         """
         with tool_error_boundary("Error fetching mealplans"):
-            return page_result(
+            result = page_result(
                 mealie.get_mealplans(
                     start_date=start_date,
                     end_date=end_date,
@@ -42,6 +48,9 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                     per_page=per_page,
                 )
             )
+            if not verbose:
+                result["items"] = compact_mealplan_entries(result["items"])
+            return result
 
     @mcp.tool()
     def create_mealplan(
@@ -49,6 +58,7 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         recipe_id: Optional[str] = None,
         title: Optional[str] = None,
         entry_type: str = "breakfast",
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Create a new meal plan entry.
 
@@ -57,17 +67,20 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             recipe_id: UUID of the recipe to add to the mealplan (optional)
             title: Title for the mealplan entry if not using a recipe (optional)
             entry_type: Type of mealplan entry (breakfast, lunch, dinner, side)
+            verbose: Return Mealie's full entry instead of the compact shape.
 
         Returns:
-            Dict[str, Any]: JSON response containing the created mealplan entry
+            Dict[str, Any]: The created entry, compact by default:
+                {id, date, entry_type, recipe_id, name, slug}, plus text when the entry has a note; name is the recipe name, or the title of an entry without a recipe.
         """
         with tool_error_boundary("Error creating mealplan entry"):
-            return mealie.create_mealplan(
+            entry = mealie.create_mealplan(
                 date=date,
                 recipe_id=recipe_id,
                 title=title,
                 entry_type=entry_type,
             )
+            return entry if verbose else compact_mealplan_entry(entry)
 
     @mcp.tool()
     def create_mealplan_bulk(
@@ -113,11 +126,15 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
         title: Optional[str] = None,
         entry_type: Optional[str] = None,
         clear_recipe: bool = False,
+        verbose: bool = False,
     ) -> Dict[str, Any]:
         """Update selected fields; clear_recipe removes the linked recipe.
 
         Omitted or null arguments leave fields unchanged. clear_recipe cannot
         be combined with a replacement recipe_id.
+
+        Returns the updated entry, compact by default:
+        {id, date, entry_type, recipe_id, name, slug}, plus text when the entry has a note; name is the recipe name, or the title of an entry without a recipe. Pass verbose=true for Mealie's full entry.
         """
         with tool_error_boundary("Error updating mealplan entry"):
             if clear_recipe and recipe_id is not None:
@@ -135,7 +152,8 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
                 entry_data["entryType"] = entry_type
             if not entry_data:
                 raise ValueError("At least one field must be provided to update")
-            return mealie.update_mealplan(entry_id, entry_data)
+            entry = mealie.update_mealplan(entry_id, entry_data)
+            return entry if verbose else compact_mealplan_entry(entry)
 
     @mcp.tool()
     def delete_mealplan(item_id: str) -> Dict[str, Any]:
@@ -151,11 +169,17 @@ def register_mealplan_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             return mealie.delete_mealplan(item_id)
 
     @mcp.tool()
-    def get_todays_mealplan() -> List[Dict[str, Any]]:
+    def get_todays_mealplan(verbose: bool = False) -> List[Dict[str, Any]]:
         """Get the mealplan entries for today.
 
+        Args:
+            verbose: Return Mealie's full entries, each with the whole linked
+                recipe object, instead of the compact shape.
+
         Returns:
-            List[Dict[str, Any]]: List of today's mealplan entries
+            List[Dict[str, Any]]: Today's entries, compact by default:
+                {id, date, entry_type, recipe_id, name, slug}, plus text when the entry has a note; name is the recipe name, or the title of an entry without a recipe.
         """
         with tool_error_boundary("Error fetching today's mealplan"):
-            return mealie.get_todays_mealplan()
+            entries = mealie.get_todays_mealplan()
+            return entries if verbose else compact_mealplan_entries(entries)

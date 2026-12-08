@@ -8,6 +8,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Changed
 
+- **Breaking:** Shopping-list tools return a compact list by default:
+  `{id, name, recipes, item_count, items: [{id, display, checked}]}`
+  (`get_shopping_lists`: `{id, name, recipes}`), without label settings or
+  embedded recipe and item records. Responses that were 75–90 KB now fit in a
+  few KB. Pass `verbose=true` for Mealie's full object.
+- **Breaking:** Meal plan tools (`get_all_mealplans`, `get_todays_mealplan`,
+  `create_mealplan`, `update_mealplan`) return
+  `{id, date, entry_type, recipe_id, name, slug}` per entry instead of the
+  entry with its whole recipe. Pass `verbose=true` for Mealie's full entry.
+- **Breaking:** `get_recipe(concise=true)` flattens ingredient lines to
+  `{qty, unit, food, food_id, note}` (sub-recipes as
+  `referenced_recipe: {name, slug}`), lists tags and tools by name, and adds the
+  recipe `id`. A typical recipe drops from about 15 KB to under 2 KB.
+- **Breaking:** Every tool rejects undeclared arguments with an error that lists
+  the valid parameters. Previously, a misspelled option such as `summary`
+  instead of `concise` was silently ignored.
+- Responses leave out Mealie bookkeeping fields (`createdAt`, `updatedAt`,
+  `groupId`, label colours, `householdsWithIngredientFood`, empty `extras`,
+  `description`, and `aliases`) and reduce nested labels to their name. Write
+  tools still send Mealie's full objects.
+
 - Streamable HTTP is stateless. Calls no longer depend on an in-memory MCP
   session, so clients such as claude.ai keep working after the server restarts
   or is redeployed, instead of failing with "No valid session ID provided".
@@ -49,6 +70,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Added
 
+- `get_recipes(include_foods=true)` adds each recipe's food names (and
+  sub-recipe slugs) so one call is enough to plan meals around ingredients.
 - Sub-recipes: a structured ingredient in `create_recipe` and `update_recipe`
   can set `referenced_recipe` to the slug or id of an existing recipe instead of
   `food`. The server looks the recipe up and sends Mealie its

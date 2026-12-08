@@ -223,7 +223,8 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
   name, rating, date added, or last made
 - `get_favorite_recipes` - List the current user's favorite recipes, or with
   `scope="household"` the merged favorites of everyone in their household
-- `get_recipe` - Get complete recipe details, or a summary with `concise=true`
+- `get_recipe` - Get complete recipe details, or a compact summary with
+  flattened ingredients with `concise=true`
 - `create_recipe` - Create a recipe; name and instructions are required (`[]`
   for a recipe without steps), with optional ingredients, metadata, nutrition,
   and display settings. Ingredient strings are parsed into existing units and
@@ -247,9 +248,9 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 
 ### Shopping List Tools (15 operations)
 
-- `get_shopping_lists` - List all shopping lists
+- `get_shopping_lists` - List all shopping lists (compact; `verbose=true` for full)
 - `create_shopping_list` - Create new list
-- `get_shopping_list` - Get list by ID
+- `get_shopping_list` - Get list by ID (compact items; `verbose=true` for full)
 - `update_shopping_list` - Rename a list while preserving other fields
 - `delete_shopping_list` - Delete list
 - `add_recipe_to_shopping_list` - Add recipe ingredients
@@ -313,7 +314,7 @@ See [Usage Examples](USAGE_EXAMPLES.md) for detailed workflows and troubleshooti
 
 ### Meal Plan Tools (6 operations)
 
-- `get_all_mealplans` - List meal plans
+- `get_all_mealplans` - List meal plans (compact; `verbose=true` for full)
 - `create_mealplan` - Create meal plan entry
 - `create_mealplan_bulk` - Create multiple entries
 - `update_mealplan` - Update an entry while preserving omitted fields
@@ -534,6 +535,47 @@ the caller's household, adds `favoritedBy` and `favoriteCount`, and sorts by
 `favoriteCount` unless `order_by` is given. It costs one Mealie request for the
 member list plus one per member.
 
+### Compact Responses
+
+Mealie nests the full unit, food, and label records into every ingredient and
+shopping-list item, which makes raw responses very large (a 500 g mince line is
+over 1,000 characters). Tools therefore return compact shapes; only what the
+model sees changes, write tools still read and send Mealie's full objects.
+
+- **Every response** leaves out bookkeeping fields (`createdAt`, `updatedAt`,
+  `groupId`, label `color`, `householdsWithIngredientFood`, and empty `extras`,
+  `description`, or `aliases`) and reduces a nested `label` to its name.
+- **`get_recipe(concise=true)`** flattens each ingredient line to
+  `{qty, unit, food, food_id, note}`, leaving out empty values. A sub-recipe
+  line has `referenced_recipe: {name, slug}` instead of a food, a section
+  heading has `title`, and an unparsed line keeps its text in `note`. Tags and
+  tools are lists of names. Without `concise`, the full recipe is returned.
+- **`get_recipes(include_foods=true)`** adds `foods` (unique food names) and,
+  when present, `sub_recipes` (slugs) to each recipe. It reads every recipe on
+  the page, so keep `per_page` modest.
+- **Shopping lists** (`get_shopping_list`, `create_shopping_list`,
+  `update_shopping_list`, `add_recipe_to_shopping_list`,
+  `remove_recipe_from_shopping_list`) return
+  `{id, name, recipes: [{id, name, quantity}], item_count, items: [{id, display, checked}]}`.
+  `get_shopping_lists` returns `{id, name, recipes}` per list, because Mealie's
+  list summaries carry no items.
+- **Meal plans** (`get_all_mealplans`, `get_todays_mealplan`, `create_mealplan`,
+  `update_mealplan`) return `{id, date, entry_type, recipe_id, name, slug}` per
+  entry, plus `text` when the entry has a note. `name` is the recipe name, or
+  the title of an entry without a recipe.
+
+Pass `verbose=true` to the shopping-list and meal-plan tools above for Mealie's
+full object.
+
+### Unknown Arguments Are Rejected
+
+Every tool rejects arguments it does not declare, instead of silently ignoring
+them, and names the valid ones:
+
+```text
+Unknown argument for get_recipe: summary. Valid parameters: slug, concise
+```
+
 ### Nutrition Is Replaced, Not Merged
 
 Mealie replaces the whole `nutrition` object on write. `update_recipe` follows
@@ -601,7 +643,8 @@ update_recipe(slug="pizza-margherita", ingredients=[
 
 The referenced recipe must exist, and a recipe cannot reference itself,
 directly or through its sub-recipes. `get_recipe` shows each link as
-`referencedRecipe: {id, name, slug}` on the ingredient.
+`referencedRecipe: {id, name, slug}` on the ingredient, and
+`get_recipe(concise=true)` as `referenced_recipe: {name, slug}`.
 
 ### Resolving Unmatched Foods Without Duplicates
 

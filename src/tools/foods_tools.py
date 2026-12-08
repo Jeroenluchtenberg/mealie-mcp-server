@@ -5,6 +5,7 @@ from mcp.server.fastmcp import FastMCP
 from mealie import MealieFetcher
 from tools.errors import tool_error_boundary
 from tools.pagination import page_result
+from tools.slim import slim
 
 
 def register_foods_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
@@ -30,9 +31,11 @@ def register_foods_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
 
         Returns:
             Dict[str, Any]: Foods under items, with page, perPage, total, and totalPages.
+                Bookkeeping fields (createdAt, updatedAt, groupId, empty extras
+                and description) are left out and labels reduced to their name.
         """
         with tool_error_boundary("Error fetching foods"):
-            return page_result(mealie.get_foods(search=search, page=page, per_page=per_page))
+            return slim(page_result(mealie.get_foods(search=search, page=page, per_page=per_page)))
 
     @mcp.tool()
     def create_food(
@@ -57,12 +60,14 @@ def register_foods_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: The created food.
         """
         with tool_error_boundary("Error creating food"):
-            return mealie.create_food(
-                name,
-                plural_name=plural_name,
-                description=description,
-                extras=extras,
-                label_id=label_id,
+            return slim(
+                mealie.create_food(
+                    name,
+                    plural_name=plural_name,
+                    description=description,
+                    extras=extras,
+                    label_id=label_id,
+                )
             )
 
     @mcp.tool()
@@ -76,7 +81,7 @@ def register_foods_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             Dict[str, Any]: The food details.
         """
         with tool_error_boundary("Error fetching food"):
-            return mealie.get_food(food_id)
+            return slim(mealie.get_food(food_id))
 
     @mcp.tool()
     def update_food(
@@ -120,7 +125,7 @@ def register_foods_tools(mcp: FastMCP, mealie: MealieFetcher) -> None:
             if not food_data:
                 raise ValueError("At least one field must be provided to update")
 
-            return mealie.update_food(food_id, food_data)
+            return slim(mealie.update_food(food_id, food_data))
 
     @mcp.tool()
     def delete_food(food_id: str) -> Dict[str, Any]:

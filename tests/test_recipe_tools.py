@@ -12,6 +12,7 @@ from mcp.server.fastmcp.exceptions import ToolError
 from conftest import OTHER_HOUSEHOLD_ID, OWN_HOUSEHOLD_ID
 from mealie.client import MealieApiError
 from tools.recipe_tools import _compose_recipe
+from tools.slim import slim
 
 
 async def test_recipe_creation_tool_schema_is_consolidated(server):
@@ -233,8 +234,8 @@ async def test_get_recipe_concise_includes_orgurl_tags_tools(invoke, fetcher):
     }
     out = await invoke("get_recipe", slug="test-recipe", concise=True)
     assert out["orgURL"] == "https://example.com/r"
-    assert out["tags"] == [{"id": "t1", "name": "Quick", "slug": "quick"}]
-    assert out["tools"][0]["name"] == "Pfanne"
+    assert out["tags"] == ["Quick"]
+    assert out["tools"] == ["Pfanne"]
 
 
 @pytest.mark.parametrize("arguments", [{}, {"concise": False}])
@@ -242,7 +243,10 @@ async def test_get_recipe_preserves_full_response(invoke, fetcher, arguments):
     fetcher.recipe["futureField"] = {"nested": [1, None]}
     fetcher.recipe["recipeInstructions"] = [{"text": "Cook."}]
     result = await invoke("get_recipe", slug="test-recipe", **arguments)
-    assert result == {**fetcher.recipe, "userRating": None}
+    # Only bookkeeping fields are left out; unknown fields still pass through.
+    assert result == {**slim(fetcher.recipe), "userRating": None}
+    assert result["futureField"] == {"nested": [1, None]}
+    assert "createdAt" not in result and "groupId" not in result
     assert [(r["method"], r["url"]) for r in fetcher.requests] == [
         ("GET", "/api/recipes/test-recipe"),
         ("GET", "/api/users/self/ratings"),
